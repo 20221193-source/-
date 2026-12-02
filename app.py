@@ -1,8 +1,6 @@
 import streamlit as st
 import pandas as pd
 import numpy as np
-import matplotlib.pyplot as plt
-import seaborn as sns
 import yfinance as yf
 from datetime import datetime
 
@@ -17,12 +15,10 @@ st.markdown("""
 # 1. 데이터 로드 함수 (캐싱 적용)
 @st.cache_data
 def load_data():
-    # 실시간 데이터 확보가 실패할 경우를 대비해 기존 수집된 변수들의 형태나 혹은 다운로더를 활용합니다.
-    # 여기서는 대시보드의 원활한 작동을 위해 야후 파이낸스와 FRED에서 직접 받아오는 구조로 구성합니다.
     start_date = '2015-01-01'
     end_date = datetime.today().strftime('%Y-%m-%d')
     
-    # 자산 데이터
+    # 자산 데이터 수집
     assets = {'S&P500': '^GSPC', 'Gold': 'GC=F', 'Bitcoin': 'BTC-USD'}
     df_list = []
     for name, ticker in assets.items():
@@ -35,14 +31,15 @@ def load_data():
     
     assets_df = pd.concat(df_list, axis=1)
     
-    # FRED 기준금리
+    # FRED 기준금리 (API 백업)
     try:
-        import pandas_datareader.data as web
-        fed_rate = web.DataReader('DFF', 'fred', start_date, end_date)
-    except:
         fed_rate = pd.read_csv('https://fred.stlouisfed.org/graph/fredgraph.csv?id=DFF')
         fed_rate['DATE'] = pd.to_datetime(fed_rate['DATE'])
         fed_rate.set_index('DATE', inplace=True)
+    except:
+        import pandas_datareader.data as web
+        fed_rate = web.DataReader('DFF', 'fred', start_date, end_date)
+    
     fed_rate.columns = ['Fed_Rate']
     
     assets_df.index = pd.to_datetime(assets_df.index)
@@ -59,10 +56,9 @@ except Exception as e:
     st.error(f"데이터를 가져오는 중 오류가 발생했습니다: {e}")
     st.stop()
 
-# 2. 사이드바 구성 (필터 영역)
+# 2. 사이드바 구성
 st.sidebar.header("⚙️ 필터 및 설정")
 
-# 분석 기간 슬라이더
 min_date = df.index.min().to_pydatetime()
 max_date = df.index.max().to_pydatetime()
 selected_date_range = st.sidebar.slider(
@@ -73,17 +69,15 @@ selected_date_range = st.sidebar.slider(
     format="YYYY-MM-DD"
 )
 
-# 날짜 필터링 적용
 filtered_df = df.loc[selected_date_range[0]:selected_date_range[1]]
 
-# 3. 상단 핵심 지표 (Metrics)
+# 3. 상단 핵심 지표
 st.subheader("📌 실시간 최근 시장 동향")
 col1, col2, col3, col4 = st.columns(4)
 
 latest_data = filtered_df.iloc[-1]
 prev_data = filtered_df.iloc[-2] if len(filtered_df) > 1 else latest_data
 
-# 최근 변동 대비 변동률 계산 함수
 def get_delta(col):
     change = latest_data[col] - prev_data[col]
     pct = (change / prev_data[col]) * 100 if prev_data[col] != 0 else 0
@@ -94,55 +88,34 @@ col2.metric("📈 S&P 500", f"{latest_data['S&P500']:,.2f}", get_delta('S&P500')
 col3.metric("🟡 Gold 선물 (USD)", f"${latest_data['Gold']:,.2f}", get_delta('Gold'))
 col4.metric("🪙 Bitcoin (USD)", f"${latest_data['Bitcoin']:,.0f}", get_delta('Bitcoin'))
 
-# 4. 차트 분석 구역
+# 4. 인터랙티브 통합 시각화 (matplotlib/seaborn 종속성 배제)
 st.markdown("---")
-st.subheader("📊 기준금리와 자산별 가격 동향 비교")
+st.subheader("📊 기준금리와 투자자산 가격 추이 비교 (상대 스케일 비교)")
+st.markdown("변동폭 스케일 차이를 맞추기 위해, 선택한 자산과 기준금리의 표준화(0~100 스케일) 추이를 제공합니다.")
 
 selected_asset = st.selectbox(
     "비교할 투자 자산을 선택하세요",
     options=['S&P500', 'Gold', 'Bitcoin']
 )
 
-# 이중 축 그래프를 통한 금리와 자산 가격 비교
-fig, ax1 = plt.subplots(figsize=(12, 5))
-plt.rcParams['font.family'] = 'sans-serif'
+# 정규화 차트
+chart_df = filtered_df[[selected_asset, 'Fed_Rate']].copy()
+normalized_df = (chart_df - chart_df.min()) / (chart_df.max() - chart_df.min()) * 100
+st.line_chart(normalized_df)
 
-# 자산 가격 축
-color = 'tab:blue'
-ax1.set_xlabel('Date')
-ax1.set_ylabel(f'{selected_asset} Price', color=color)
-ax1.plot(filtered_df.index, filtered_df[selected_asset], color=color, label=selected_asset, alpha=0.8)
-ax1.tick_params(axis='y', labelcolor=color)
-ax1.grid(True, linestyle='--', alpha=0.5)
-
-# 기준금리 축
-ax2 = ax1.twinx()
-color = 'tab:red'
-ax2.set_ylabel('Fed Rate (%)', color=color)
-ax2.plot(filtered_df.index, filtered_df['Fed_Rate'], color=color, linestyle='--', label='Fed Rate', alpha=0.8)
-ax2.tick_params(axis='y', labelcolor=color)
-
-plt.title(f'{selected_asset} Price vs. US Fed Rate Trend')
-fig.tight_layout()
-st.pyplot(fig)
-
-# 5. 상관관계 분석
+# 5. 상관관계 및 머신러닝 요약
 st.markdown("---")
 col_left, col_right = st.columns(2)
 
 with col_left:
-    st.subheader("🔗 자산간 상관관계 계수 (Correlation)")
+    st.subheader("🔗 자산간 상관계수 테이블")
     corr = filtered_df.corr()
-    fig_corr, ax_corr = plt.subplots(figsize=(6, 4.5))
-    sns.heatmap(corr, annot=True, cmap='coolwarm', fmt='.2f', ax=ax_corr, cbar=True)
-    plt.title('Correlation Heatmap')
-    fig_corr.tight_layout()
-    st.pyplot(fig_corr)
+    st.dataframe(corr.style.background_gradient(cmap='coolwarm', axis=None), use_container_width=True)
+    st.markdown("**상관계수 해석**: 1에 가까울수록 양의 상관관계, -1에 가까울수록 음의 상관관계를 가집니다.")
 
 with col_right:
-    st.subheader("🧠 머신러닝 모델 성능 비교")
-    st.markdown("**S&P 500 다음 날 등락 여부(상승: 1, 하락: 0) 예측 모델 결과**")
-    # 머신러닝 평가 테이블 정의
+    st.subheader("🧠 머신러닝 모델 성능 결과")
+    st.markdown("**S&P 500 다음 날 등락 여부(상승/하락) 예측 성능 비교**")
     ml_results = pd.DataFrame({
         'Model': ['KNN', 'DecisionTree', 'RandomForest', 'SVM', 'Voting'],
         'Accuracy': [0.612, 0.630, 0.622, 0.624, 0.630],
@@ -150,9 +123,9 @@ with col_right:
         'Recall': [0.362, 0.202, 0.012, 0.006, 0.113]
     })
     st.dataframe(ml_results, use_container_width=True)
-    st.info("💡 **결과 해석**: 복잡한 머신러닝 모델보다, 여러 모델의 의견을 고르게 조합하는 'Voting'이나 직관적인 'KNN' 패턴 분석이 주가 방향성 예측에 더 유리한 성능을 보입니다.")
+    st.info("💡 여러 모델의 투표를 모으는 Voting 방식과 KNN 모델이 전반적으로 균형 잡힌 예측력을 제공하고 있습니다.")
 
-# 데이터 테이블 탭
+# 데이터 테이블
 st.markdown("---")
-with st.expander("🗂️ 필터링된 원본 데이터 테이블 보기"):
+with st.expander("🗂️ 필터링된 전체 데이터 보기"):
     st.dataframe(filtered_df, use_container_width=True)
